@@ -2,7 +2,7 @@
 结构化生成域节点。
 
 - 大节点：PromptKit · 结构化生成
-- 小节点：11 SFW + 5 NSFW（工厂，见 slot_nodes.py）
+- 小节点：11 SFW + 6 NSFW（工厂，见 slot_nodes.py）
 """
 from __future__ import annotations
 
