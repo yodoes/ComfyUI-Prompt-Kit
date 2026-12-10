@@ -61,7 +61,8 @@ function applyVisibility(node) {
   if (!fmt) return;
 
   const isPng = String(fmt.value ?? "png") === "png";
-  setWidgetVisible(widgets.find((w) => w.name === "JPG质量"), !isPng);
+  // 图片质量：jpg / webp 都有损，png 用不到
+  setWidgetVisible(widgets.find((w) => w.name === "图片质量"), !isPng);
   setWidgetVisible(widgets.find((w) => w.name === "压缩级别"), isPng);
 
   resizeNode(node);

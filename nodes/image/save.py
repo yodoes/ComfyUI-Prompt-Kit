@@ -189,7 +189,13 @@ class PromptKitSaveImage:
                         "tooltip": "没接词组时，{name} 取这个值",
                     },
                 ),
-                "文件格式": (["png", "jpg", "webp"], {"default": "png"}),
+                "文件格式": (
+                    ["png", "jpg", "webp"],
+                    {
+                        "default": "png",
+                        "tooltip": "png 带 prompt + workflow，可拖回画布完整复原；jpg / webp 体积小但不带元数据，需要事后追溯就把「保存工作流JSON」设为自动",
+                    },
+                ),
                 "重名处理": (
                     ["加序号", "覆盖", "跳过"],
                     {"default": "加序号", "tooltip": "加序号：同名自动追加 _2 _3；覆盖：直接盖；跳过：存在就不存"},
@@ -212,8 +218,24 @@ class PromptKitSaveImage:
                         "tooltip": "一行一个文件名，批量出图时接上游词组（第 N 行配第 N 张图）。留空则用「文件名前缀」+ 序号",
                     },
                 ),
-                "JPG质量": ("INT", {"default": 95, "min": 1, "max": 100, "tooltip": "仅 jpg / webp"}),
-                "压缩级别": ("INT", {"default": 4, "min": 0, "max": 9, "tooltip": "仅 PNG，数字越大文件越小、越慢"}),
+                "图片质量": (
+                    "INT",
+                    {
+                        "default": 95,
+                        "min": 1,
+                        "max": 100,
+                        "tooltip": "jpg / webp 的有损质量，默认 95 即质量优先档。推荐区间：jpg 90–95（越高细节越多、体积越大），webp 80–90（同质量下码率效率更高，80 已接近 jpg 的 92）；低于 80 会明显丢细节",
+                    },
+                ),
+                "压缩级别": (
+                    "INT",
+                    {
+                        "default": 4,
+                        "min": 0,
+                        "max": 9,
+                        "tooltip": "仅 PNG。无损压缩强度，只影响体积与耗时、不影响画质。推荐区间 4–6：4 与 ComfyUI 官方 SaveImage 一致（速度优先），6 体积更小但慢约一倍；0 不压缩（体积最大），9 最慢且收益递减。默认 4",
+                    },
+                ),
                 "生成预览图": (
                     "BOOLEAN",
                     {"default": True, "tooltip": "目标目录在 output 之外时，额外生成一张缩略图用于节点预览"},
@@ -247,7 +269,7 @@ class PromptKitSaveImage:
         # 仍保留读取旧键，避免已保存的工作流里带这个参数时报错。
         write_meta = bool(_pick(kwargs, "写入元数据", "write_metadata", default=True))
         json_policy = str(_pick(kwargs, "保存工作流JSON", "save_workflow_json", default="不保存") or "不保存")
-        quality = int(_pick(kwargs, "JPG质量", "quality", default=95) or 95)
+        quality = int(_pick(kwargs, "图片质量", "JPG质量", "quality", default=95) or 95)
         compress_level = int(_pick(kwargs, "压缩级别", "compress_level", default=4) or 4)
         make_preview = bool(_pick(kwargs, "生成预览图", "preview", default=True))
         phrases = split_phrases(str(_pick(kwargs, "文件名", "词组", "phrases", default="") or ""))
