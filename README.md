@@ -2,7 +2,7 @@
 
 专业级 Prompt 工作台与工具箱。第一阶段聚焦：**字典管理**、**词库/预设管理**、**结构化生成**。
 
-当前版本：`0.6.2-dev`（共 27 个节点；字典 / 词库 / 结构化 / Skill 四域可用）
+当前版本：`0.7.0-dev`（共 28 个节点；字典 / 词库 / 结构化 / Skill / 图像 五域可用）
 
 ## 安装
 
@@ -29,6 +29,8 @@ PromptKit
     ├── Skill 面板       → 管理 / 生成 / 导入导出 SKILL.md
     ├── 选 Skill         → 下拉输出正文 / 全文件 / 名称 / 路径
     └── 快速生成 Skill   → 素材模板生成（可选润色/写盘）
+└── 图像
+    └── 保存图像         → 词组动态文件名 / 目录模板 / PNG 元数据 / workflow JSON 侧车
 ```
 
 ### 字典（阶段 2）
@@ -86,6 +88,23 @@ API：
 - `POST /prompt-kit/builder/compose`
 - `POST /prompt-kit/builder/reload`
 
+### 图像（0.7.0）
+
+| 显示名 | 说明 |
+|--------|------|
+| **PromptKit · 保存图像** | 官方 `SaveImage` 的扩展：词组驱动动态文件名、目录/文件名模板、PNG 写入 prompt + workflow、非 PNG 时写同名 workflow JSON 侧车 |
+
+要点：
+
+- **单张兼容**：不接词组时默认文件名 `ComfyUI_001`，与官方手感一致
+- **批量动态名**：`词组` 一行一个，第 N 行配第 N 张图；不够则用序号兜底并在 `备注` 提示
+- **三级模板**：输出目录（默认即 ComfyUI output）→ 子目录模板 → 文件名模板
+- **变量**：`{name} {index} {date} {time} {width} {height}`，`{date:%Y-%m}` 支持 strftime；另兼容官方 `%width%`、`%date:yyyy-MM-dd%`
+- **元数据**：PNG 同时写 `prompt` 与 `workflow`，拖回画布可完整复原；`--disable-metadata` 启动参数同样生效
+- **侧车 JSON**：纯 workflow 格式，可直接拖进画布；`自动` 模式下仅在图片不带元数据时才写
+- **文件名清洗**：非法字符、保留名、长度全处理，逗号等中文标点原样保留；单张失败只跳过，不中断队列
+- **预览**：目标目录在 output 之外时自动生成缩略图（`temp/promptkit_preview/`）
+
 ## 数据目录
 
 ```text
@@ -112,6 +131,7 @@ user_data/skills/         用户 Skill
 | 3 词库/预设 | ✅ 0.3.x |
 | 4 结构化生成 | ✅ 0.4.x 可试用 |
 | 5 Skill 资产/生成 | ✅ 0.6.2-dev 可试用 |
+| 6 图像保存 | ✅ 0.7.0-dev |
 
 ## 许可
 

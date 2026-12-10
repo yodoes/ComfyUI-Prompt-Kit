@@ -1,0 +1,385 @@
+"""
+PromptKit · 保存图像
+
+在 ComfyUI 官方 SaveImage 的基础上扩展，官方行为原样保留：
+  - 单张出图和官方一样好用，默认文件名 `ComfyUI_001`
+  - PNG 写入 prompt + workflow 两个文本块，拖回画布能完整复原
+
+扩展点：
+  - 词组驱动动态文件名：一行一个词组，第 N 行配第 N 张图
+  - 三级模板：输出目录 / 子目录模板 / 文件名模板，都支持变量
+  - 兼容官方 %width% %date:yyyy-MM-dd% 写法
+  - 非 PNG 或关闭元数据时，写同名 workflow JSON 侧车（可直接拖进画布）
+  - 目标目录在 output 之外时，额外生成 temp 缩略图保证节点上有预览
+"""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+from PIL import Image, PngImagePlugin
+
+try:
+    import folder_paths  # type: ignore
+except Exception:  # 脱离 ComfyUI 时（离线单测）允许缺失
+    folder_paths = None
+
+try:
+    from ...core.image_names import (
+        DEFAULT_MAX_BYTES,
+        build_context,
+        fit_stem_to_path,
+        is_within,
+        render_template,
+        resolve_unique_path,
+        sanitize_component,
+        sanitize_relative_dir,
+        split_phrases,
+        truncate_utf8,
+    )
+except ImportError:  # pragma: no cover - 作为顶层包被加载时
+    from core.image_names import (  # type: ignore
+        DEFAULT_MAX_BYTES,
+        build_context,
+        fit_stem_to_path,
+        is_within,
+        render_template,
+        resolve_unique_path,
+        sanitize_component,
+        sanitize_relative_dir,
+        split_phrases,
+        truncate_utf8,
+    )
+
+_EXT_MAP = {"png": ".png", "jpg": ".jpg", "webp": ".webp"}
+_PREVIEW_SUBFOLDER = "promptkit_preview"
+_PREVIEW_MAX_KEEP = 400
+_DISABLE_METADATA: Optional[bool] = None
+
+
+def _output_dir() -> Path:
+    """ComfyUI 的 output 目录；脱离 ComfyUI 时退化为当前目录下的 output。"""
+    if folder_paths is not None:
+        try:
+            return Path(folder_paths.get_output_directory())
+        except Exception:
+            pass
+    return Path.cwd() / "output"
+
+
+def _temp_dir() -> Path:
+    if folder_paths is not None:
+        try:
+            return Path(folder_paths.get_temp_directory())
+        except Exception:
+            pass
+    return Path(tempfile.gettempdir())
+
+
+def _metadata_disabled() -> bool:
+    """尊重 --disable-metadata 启动参数，和官方节点行为一致。"""
+    global _DISABLE_METADATA
+    if _DISABLE_METADATA is None:
+        try:
+            from comfy.cli_args import args as comfy_args  # type: ignore
+
+            _DISABLE_METADATA = bool(getattr(comfy_args, "disable_metadata", False))
+        except Exception:
+            _DISABLE_METADATA = False
+    return _DISABLE_METADATA
+
+
+def _pick(kwargs: Dict[str, Any], *names: str, default: Any = None) -> Any:
+    """兼容中英文键名取值（与项目其它节点一致）。"""
+    for n in names:
+        if n in kwargs and kwargs[n] is not None:
+            return kwargs[n]
+    return default
+
+
+def _to_pil(image: Any) -> Image.Image:
+    arr = 255.0 * image.cpu().numpy()
+    return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
+
+
+def _build_pnginfo(prompt: Any, extra_pnginfo: Any) -> PngImagePlugin.PngInfo:
+    """和官方 SaveImage 完全一致的写法。
+
+    注意这里刻意不加 ensure_ascii=False：Pillow 的 tEXt 块按 latin-1 写，
+    含中文时用默认转义才安全，官方的行为也是转义。
+    """
+    info = PngImagePlugin.PngInfo()
+    if prompt is not None:
+        info.add_text("prompt", json.dumps(prompt))
+    if extra_pnginfo:
+        for key, value in extra_pnginfo.items():
+            info.add_text(str(key), json.dumps(value))
+    return info
+
+
+def _sidecar_payload(prompt: Any, extra_pnginfo: Any) -> Tuple[Optional[dict], str]:
+    """侧车写"纯 workflow 格式"，才能直接拖回画布。
+
+    没有 workflow（例如脚本调 /prompt 跑的）时退回写 API prompt，
+    这时拖进画布不保证能还原布局，只作为存档。
+    """
+    if isinstance(extra_pnginfo, dict):
+        wf = extra_pnginfo.get("workflow")
+        if isinstance(wf, dict):
+            return wf, "workflow"
+    if isinstance(prompt, dict) and prompt:
+        return prompt, "prompt"
+    return None, ""
+
+
+def _prune_preview_dir(directory: Path) -> None:
+    """预览缩略图只留最近若干张，避免 temp 无限膨胀。"""
+    try:
+        files = [p for p in directory.glob("*.jpg") if p.is_file()]
+        if len(files) <= _PREVIEW_MAX_KEEP:
+            return
+        files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        for p in files[_PREVIEW_MAX_KEEP:]:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+class PromptKitSaveImage:
+    """把图像存到指定目录，文件名可按词组动态生成，并保留可复原的元数据。"""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "图像": ("IMAGE", {"tooltip": "要保存的图像，支持批次"}),
+                "输出目录": (
+                    "STRING",
+                    {
+                        "default": str(_output_dir()),
+                        "tooltip": "绝对路径直接用；相对路径按 ComfyUI 的 output 目录解析。支持 {date:%Y-%m} 这类变量",
+                    },
+                ),
+                "子目录模板": (
+                    "STRING",
+                    {
+                        "default": "",
+                        "tooltip": "在输出目录下再分一层，如 {date:%Y-%m-%d}；留空则直接放输出目录",
+                    },
+                ),
+                "文件名模板": (
+                    "STRING",
+                    {
+                        "default": "{name}_{index}",
+                        "tooltip": "可用变量：{name} {index} {date} {time} {width} {height}；也兼容官方的 %width% %date:yyyy-MM-dd%",
+                    },
+                ),
+                "文件名前缀": (
+                    "STRING",
+                    {
+                        "default": "ComfyUI",
+                        "tooltip": "没接词组时，{name} 取这个值",
+                    },
+                ),
+                "文件格式": (["png", "jpg", "webp"], {"default": "png"}),
+                "重名处理": (
+                    ["加序号", "覆盖", "跳过"],
+                    {"default": "加序号", "tooltip": "加序号：同名自动追加 _2 _3；覆盖：直接盖；跳过：存在就不存"},
+                ),
+                "序号位数": ("INT", {"default": 3, "min": 0, "max": 10, "tooltip": "{index} 的补零位数"}),
+                "写入元数据": (
+                    "BOOLEAN",
+                    {"default": True, "tooltip": "把 prompt 和 workflow 写进 PNG；拖回画布可完整复原"},
+                ),
+                "保存工作流JSON": (
+                    ["自动", "总是", "不保存"],
+                    {"default": "自动", "tooltip": "自动：图片本身不带元数据时才写。JSON 是纯 workflow 格式，可直接拖进画布"},
+                ),
+            },
+            "optional": {
+                "词组": (
+                    "STRING",
+                    {
+                        "default": "",
+                        "multiline": True,
+                        "tooltip": "一行一个词组，第 N 行配第 N 张图；也可接上游文本。留空则用文件名前缀 + 序号",
+                    },
+                ),
+                "JPG质量": ("INT", {"default": 95, "min": 1, "max": 100}),
+                "压缩级别": ("INT", {"default": 4, "min": 0, "max": 9, "tooltip": "仅 PNG，数字越大文件越小、越慢"}),
+                "生成预览图": (
+                    "BOOLEAN",
+                    {"default": True, "tooltip": "目标目录在 output 之外时，额外生成一张缩略图用于节点预览"},
+                ),
+            },
+            "hidden": {"prompt": "PROMPT", "extra_pnginfo": "EXTRA_PNGINFO"},
+        }
+
+    RETURN_TYPES = ("STRING", "STRING", "INT", "STRING", "IMAGE")
+    RETURN_NAMES = ("文件路径", "JSON路径", "数量", "备注", "图像")
+    FUNCTION = "save"
+    OUTPUT_NODE = True
+    CATEGORY = "PromptKit/图像"
+    SEARCH_ALIASES = ["pk", "promptkit", "保存图像", "save image", "保存图片"]
+    DESCRIPTION = "保存图像：词组驱动动态文件名、目录与文件名模板、PNG 元数据，非 PNG 时写 workflow JSON 侧车。"
+
+    def save(self, **kwargs) -> Dict[str, Any]:
+        images = _pick(kwargs, "图像", "images")
+        if images is None:
+            return {"ui": {"images": []}, "result": ("", "", 0, "没有输入图像", None)}
+
+        root_raw = str(_pick(kwargs, "输出目录", "output_dir", default="") or "").strip()
+        subdir_template = str(_pick(kwargs, "子目录模板", "subdir_template", default="") or "")
+        name_template = str(_pick(kwargs, "文件名模板", "filename_template", default="{name}_{index}") or "")
+        prefix = str(_pick(kwargs, "文件名前缀", "filename_prefix", default="ComfyUI") or "ComfyUI")
+        file_format = str(_pick(kwargs, "文件格式", "format", default="png") or "png").lower()
+        dup_policy = str(_pick(kwargs, "重名处理", "dup_policy", default="加序号") or "加序号")
+        index_digits = int(_pick(kwargs, "序号位数", "index_digits", default=3) or 0)
+        write_meta = bool(_pick(kwargs, "写入元数据", "write_metadata", default=True))
+        json_policy = str(_pick(kwargs, "保存工作流JSON", "save_workflow_json", default="自动") or "自动")
+        quality = int(_pick(kwargs, "JPG质量", "quality", default=95) or 95)
+        compress_level = int(_pick(kwargs, "压缩级别", "compress_level", default=4) or 4)
+        make_preview = bool(_pick(kwargs, "生成预览图", "preview", default=True))
+        phrases = split_phrases(str(_pick(kwargs, "词组", "phrases", default="") or ""))
+
+        prompt = kwargs.get("prompt")
+        extra_pnginfo = kwargs.get("extra_pnginfo")
+
+        if file_format not in _EXT_MAP:
+            file_format = "png"
+        ext = _EXT_MAP[file_format]
+
+        # 根目录：绝对路径直接用，相对路径挂到 output 下
+        root_raw = os.path.expandvars(os.path.expanduser(root_raw)) if root_raw else ""
+        root = Path(root_raw) if root_raw else _output_dir()
+        if not root.is_absolute():
+            root = _output_dir() / root
+
+        output_root = _output_dir()
+        meta_enabled = write_meta and not _metadata_disabled()
+        png_has_meta = file_format == "png" and meta_enabled
+        want_sidecar = json_policy == "总是" or (json_policy == "自动" and not png_has_meta)
+
+        saved_paths: List[str] = []
+        json_paths: List[str] = []
+        notes: List[str] = []
+        ui_images: List[Dict[str, str]] = []
+        preview_dir = _temp_dir() / _PREVIEW_SUBFOLDER
+        preview_buffer: List[Path] = []
+
+        total = len(images) if hasattr(images, "__len__") else 1
+        if phrases and len(phrases) < total:
+            notes.append(f"词组只有 {len(phrases)} 条，少 {total - len(phrases)} 张，已用序号兜底")
+
+        for i in range(total):
+            try:
+                image = images[i]
+                img = _to_pil(image)
+                width, height = img.size
+                phrase = phrases[i] if i < len(phrases) else ""
+                raw_name = phrase or prefix
+                name = sanitize_component(raw_name, max_bytes=DEFAULT_MAX_BYTES)
+
+                ctx = build_context(
+                    name=name,
+                    index=i + 1,
+                    index_digits=index_digits,
+                    width=width,
+                    height=height,
+                    batch_num=i,
+                )
+
+                sub_rel = sanitize_relative_dir(render_template(subdir_template, ctx)) if subdir_template else ""
+                target_dir = root / sub_rel if sub_rel else root
+                target_dir.mkdir(parents=True, exist_ok=True)
+
+                stem_raw = render_template(name_template, ctx)
+                # 模板里若混进了分隔符，这里按单段清洗，避免写到别处
+                stem = sanitize_component(stem_raw, fallback=name, max_bytes=DEFAULT_MAX_BYTES)
+                stem = fit_stem_to_path(target_dir, stem, ext)
+                if not stem:
+                    stem = "untitled"
+
+                final_path = resolve_unique_path(target_dir, stem, ext, policy=dup_policy)
+                if final_path is None:
+                    notes.append(f"{stem}{ext} 已存在，按策略跳过")
+                    continue
+
+                save_kwargs: Dict[str, Any] = {}
+                if file_format == "png":
+                    save_kwargs["compress_level"] = max(0, min(9, compress_level))
+                    if png_has_meta:
+                        save_kwargs["pnginfo"] = _build_pnginfo(prompt, extra_pnginfo)
+                elif file_format == "jpg":
+                    if img.mode not in ("RGB", "L"):
+                        img = img.convert("RGB")
+                    save_kwargs["quality"] = max(1, min(100, quality))
+                    save_kwargs["optimize"] = True
+                else:  # webp
+                    save_kwargs["quality"] = max(1, min(100, quality))
+                    save_kwargs["method"] = 6
+
+                img.save(str(final_path), **save_kwargs)
+                saved_paths.append(str(final_path))
+
+                # 侧车 JSON
+                if want_sidecar:
+                    payload, kind = _sidecar_payload(prompt, extra_pnginfo)
+                    if payload is None:
+                        notes.append("没有可写的工作流数据，未生成 JSON")
+                    else:
+                        jpath = final_path.with_suffix(".json")
+                        with open(jpath, "w", encoding="utf-8") as fh:
+                            json.dump(payload, fh, ensure_ascii=False, indent=1)
+                        json_paths.append(str(jpath))
+                        if kind == "prompt":
+                            notes.append("本次运行没有 workflow，JSON 里存的是 API prompt")
+
+                # 节点预览：output 内走标准通道，output 外生成缩略图
+                if is_within(final_path, output_root):
+                    try:
+                        rel = os.path.relpath(str(final_path.parent), str(output_root))
+                    except ValueError:
+                        rel = ""
+                    subfolder = "" if rel in (".", "") else rel.replace("\\", "/")
+                    ui_images.append(
+                        {"filename": final_path.name, "subfolder": subfolder, "type": "output"}
+                    )
+                elif make_preview:
+                    preview_dir.mkdir(parents=True, exist_ok=True)
+                    thumb = img.copy()
+                    thumb.thumbnail((512, 512))
+                    if thumb.mode not in ("RGB", "L"):
+                        thumb = thumb.convert("RGB")
+                    tpath = preview_dir / f"{uuid.uuid4().hex[:12]}.jpg"
+                    thumb.save(str(tpath), "JPEG", quality=85)
+                    preview_buffer.append(tpath)
+                    ui_images.append({"filename": tpath.name, "subfolder": _PREVIEW_SUBFOLDER, "type": "temp"})
+            except Exception as exc:  # 单张失败不影响整批
+                notes.append(f"第 {i + 1} 张失败：{exc}")
+
+        if preview_buffer:
+            _prune_preview_dir(preview_dir)
+
+        note_text = "；".join(notes)
+        if saved_paths:
+            print(f"[Prompt-Kit] 保存图像：{len(saved_paths)} 张 -> {root}")
+        if note_text:
+            print(f"[Prompt-Kit] 保存图像备注：{note_text}")
+
+        return {
+            "ui": {"images": ui_images},
+            "result": ("\n".join(saved_paths), "\n".join(json_paths), len(saved_paths), note_text, images),
+        }
+
+
+NODE_CLASS_MAPPINGS = {"PromptKitSaveImage": PromptKitSaveImage}
+NODE_DISPLAY_NAME_MAPPINGS = {"PromptKitSaveImage": "PromptKit · 保存图像"}
