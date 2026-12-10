@@ -63,7 +63,6 @@ function applyVisibility(node) {
   const isPng = String(fmt.value ?? "png") === "png";
   setWidgetVisible(widgets.find((w) => w.name === "JPG质量"), !isPng);
   setWidgetVisible(widgets.find((w) => w.name === "压缩级别"), isPng);
-  setWidgetVisible(widgets.find((w) => w.name === "写入元数据"), isPng);
 
   resizeNode(node);
   // DOM 控件的高度有时要等一帧才结算，再补一次

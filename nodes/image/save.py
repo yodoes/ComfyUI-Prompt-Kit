@@ -195,10 +195,6 @@ class PromptKitSaveImage:
                     {"default": "加序号", "tooltip": "加序号：同名自动追加 _2 _3；覆盖：直接盖；跳过：存在就不存"},
                 ),
                 "序号位数": ("INT", {"default": 3, "min": 0, "max": 10, "tooltip": "{index} 的补零位数"}),
-                "写入元数据": (
-                    "BOOLEAN",
-                    {"default": True, "tooltip": "把 prompt 和 workflow 写进 PNG；拖回画布可完整复原。仅 PNG 有效"},
-                ),
                 "保存工作流JSON": (
                     ["不保存", "自动", "总是"],
                     {
@@ -246,6 +242,9 @@ class PromptKitSaveImage:
         file_format = str(_pick(kwargs, "文件格式", "format", default="png") or "png").lower()
         dup_policy = str(_pick(kwargs, "重名处理", "dup_policy", default="加序号") or "加序号")
         index_digits = int(_pick(kwargs, "序号位数", "index_digits", default=3) or 0)
+        # 元数据不再给开关：PNG 一律写 prompt + workflow。
+        # 唯一例外是 ComfyUI 启动时的 --disable-metadata（那是全局的显式意图，不该被节点绕过）。
+        # 仍保留读取旧键，避免已保存的工作流里带这个参数时报错。
         write_meta = bool(_pick(kwargs, "写入元数据", "write_metadata", default=True))
         json_policy = str(_pick(kwargs, "保存工作流JSON", "save_workflow_json", default="不保存") or "不保存")
         quality = int(_pick(kwargs, "JPG质量", "quality", default=95) or 95)

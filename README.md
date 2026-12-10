@@ -100,9 +100,9 @@ API：
 - **批量动态名**：`文件名` 一行一个，第 N 行配第 N 张图；不够则用序号兜底。把线拖到该控件上会自动变成输入口
 - **三级模板**：输出目录（默认即 ComfyUI output）→ 子目录模板 → 文件名模板
 - **变量**：`{name} {index} {date} {time} {width} {height}`，`{date:%Y-%m}` 支持 strftime；另兼容官方 `%width%`、`%date:yyyy-MM-dd%`
-- **元数据**：PNG 同时写 `prompt` 与 `workflow`，拖回画布可完整复原；`--disable-metadata` 启动参数同样生效
+- **元数据**：PNG 一律同时写 `prompt` 与 `workflow`（无开关），拖回画布可完整复原；`--disable-metadata` 启动参数同样生效
 - **侧车 JSON**：纯 workflow 格式，可直接拖进画布；默认 `不保存`，选 jpg/webp 时建议切到 `自动`
-- **界面联动**：`文件格式` 切换时自动只显示当前格式有用的参数（png 显示压缩级别/写入元数据，jpg/webp 显示 JPG质量）
+- **界面联动**：`文件格式` 切换时自动只显示当前格式有用的参数（png 显示压缩级别，jpg/webp 显示 JPG质量）
 - **文件名清洗**：非法字符、保留名、长度全处理，逗号等中文标点原样保留；单张失败只跳过，不中断队列
 - **预览**：目标目录在 output 之外时自动生成缩略图（`temp/promptkit_preview/`），默认开
 
