@@ -197,23 +197,26 @@ class PromptKitSaveImage:
                 "序号位数": ("INT", {"default": 3, "min": 0, "max": 10, "tooltip": "{index} 的补零位数"}),
                 "写入元数据": (
                     "BOOLEAN",
-                    {"default": True, "tooltip": "把 prompt 和 workflow 写进 PNG；拖回画布可完整复原"},
+                    {"default": True, "tooltip": "把 prompt 和 workflow 写进 PNG；拖回画布可完整复原。仅 PNG 有效"},
                 ),
                 "保存工作流JSON": (
-                    ["自动", "总是", "不保存"],
-                    {"default": "自动", "tooltip": "自动：图片本身不带元数据时才写。JSON 是纯 workflow 格式，可直接拖进画布"},
+                    ["不保存", "自动", "总是"],
+                    {
+                        "default": "不保存",
+                        "tooltip": "自动：图片本身不带元数据时才写（选 jpg/webp 时建议开，否则图里没词、事后无从追溯）。JSON 是纯 workflow 格式，可直接拖进画布",
+                    },
                 ),
             },
             "optional": {
-                "词组": (
+                "文件名": (
                     "STRING",
                     {
                         "default": "",
                         "multiline": True,
-                        "tooltip": "一行一个词组，第 N 行配第 N 张图；也可接上游文本。留空则用文件名前缀 + 序号",
+                        "tooltip": "一行一个文件名，批量出图时接上游词组（第 N 行配第 N 张图）。留空则用「文件名前缀」+ 序号",
                     },
                 ),
-                "JPG质量": ("INT", {"default": 95, "min": 1, "max": 100}),
+                "JPG质量": ("INT", {"default": 95, "min": 1, "max": 100, "tooltip": "仅 jpg / webp"}),
                 "压缩级别": ("INT", {"default": 4, "min": 0, "max": 9, "tooltip": "仅 PNG，数字越大文件越小、越慢"}),
                 "生成预览图": (
                     "BOOLEAN",
@@ -223,8 +226,8 @@ class PromptKitSaveImage:
             "hidden": {"prompt": "PROMPT", "extra_pnginfo": "EXTRA_PNGINFO"},
         }
 
-    RETURN_TYPES = ("STRING", "STRING", "INT", "STRING", "IMAGE")
-    RETURN_NAMES = ("文件路径", "JSON路径", "数量", "备注", "图像")
+    RETURN_TYPES = ("IMAGE",)
+    RETURN_NAMES = ("图像",)
     FUNCTION = "save"
     OUTPUT_NODE = True
     CATEGORY = "PromptKit/图像"
@@ -234,7 +237,7 @@ class PromptKitSaveImage:
     def save(self, **kwargs) -> Dict[str, Any]:
         images = _pick(kwargs, "图像", "images")
         if images is None:
-            return {"ui": {"images": []}, "result": ("", "", 0, "没有输入图像", None)}
+            return {"ui": {"images": []}, "result": (None,)}
 
         root_raw = str(_pick(kwargs, "输出目录", "output_dir", default="") or "").strip()
         subdir_template = str(_pick(kwargs, "子目录模板", "subdir_template", default="") or "")
@@ -244,11 +247,11 @@ class PromptKitSaveImage:
         dup_policy = str(_pick(kwargs, "重名处理", "dup_policy", default="加序号") or "加序号")
         index_digits = int(_pick(kwargs, "序号位数", "index_digits", default=3) or 0)
         write_meta = bool(_pick(kwargs, "写入元数据", "write_metadata", default=True))
-        json_policy = str(_pick(kwargs, "保存工作流JSON", "save_workflow_json", default="自动") or "自动")
+        json_policy = str(_pick(kwargs, "保存工作流JSON", "save_workflow_json", default="不保存") or "不保存")
         quality = int(_pick(kwargs, "JPG质量", "quality", default=95) or 95)
         compress_level = int(_pick(kwargs, "压缩级别", "compress_level", default=4) or 4)
         make_preview = bool(_pick(kwargs, "生成预览图", "preview", default=True))
-        phrases = split_phrases(str(_pick(kwargs, "词组", "phrases", default="") or ""))
+        phrases = split_phrases(str(_pick(kwargs, "文件名", "词组", "phrases", default="") or ""))
 
         prompt = kwargs.get("prompt")
         extra_pnginfo = kwargs.get("extra_pnginfo")
@@ -372,12 +375,14 @@ class PromptKitSaveImage:
         note_text = "；".join(notes)
         if saved_paths:
             print(f"[Prompt-Kit] 保存图像：{len(saved_paths)} 张 -> {root}")
+        if json_paths:
+            print(f"[Prompt-Kit] 保存图像：workflow JSON {len(json_paths)} 份")
         if note_text:
             print(f"[Prompt-Kit] 保存图像备注：{note_text}")
 
         return {
             "ui": {"images": ui_images},
-            "result": ("\n".join(saved_paths), "\n".join(json_paths), len(saved_paths), note_text, images),
+            "result": (images,),
         }
 
 
