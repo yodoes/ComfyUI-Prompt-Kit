@@ -16,9 +16,8 @@
  * 另外不能拿 computeSize 是否为 undefined 当"有没有记录过原值"的标记：
  * 前端多数 widget 本来就没有自己的 computeSize（走原型默认）。
  *
- * 文件名的多行框单独锁高度（见 lockFileNameHeight）：它是弹性高度的 DOM 控件，
- * 节点一拉大它就把空间吃掉，预览图反而长不大。这里让它的高度只跟内容行数走，
- * 多出来的高度全部留给预览。
+ * 新版前端里 DOM 控件的高度走 computeLayoutSize，所以隐藏时两处都要压
+ * （computeSize 给旧画布路径，computeLayoutSize 给新前端）。
  */
 import { app } from "../../scripts/app.js";
 
@@ -68,100 +67,6 @@ function naturalHeight(node) {
   }
 }
 
-/* ---------------- 文件名多行框：高度只跟行数走 ---------------- */
-
-const FILE_NAME_WIDGET = "文件名";
-const MIN_ROWS = 1;
-const MAX_ROWS = 8;
-
-function textareaOf(widget) {
-  const el = widget?.element;
-  if (!el) return null;
-  if (el.tagName === "TEXTAREA") return el;
-  return el.querySelector?.("textarea") ?? null;
-}
-
-/** 行高与内边距从真实 textarea 上量，别写死像素 */
-function rowMetrics(widget) {
-  const ta = textareaOf(widget);
-  if (!ta) return { lineHeight: 20, padding: 16 };
-  const cs = getComputedStyle(ta);
-  let lineHeight = parseFloat(cs.lineHeight);
-  if (!isFinite(lineHeight) || lineHeight <= 0) {
-    lineHeight = (parseFloat(cs.fontSize) || 14) * 1.4;
-  }
-  const padding =
-    (parseFloat(cs.paddingTop) || 0) +
-    (parseFloat(cs.paddingBottom) || 0) +
-    (parseFloat(cs.borderTopWidth) || 0) +
-    (parseFloat(cs.borderBottomWidth) || 0) +
-    2;
-  return { lineHeight, padding };
-}
-
-function fileNameHeight(widget) {
-  const text = String(widget?.value ?? "");
-  const lines = Math.max(1, text.split("\n").length);
-  const rows = Math.min(Math.max(lines, MIN_ROWS), MAX_ROWS);
-  const { lineHeight, padding } = rowMetrics(widget);
-  return Math.round(rows * lineHeight + padding);
-}
-
-function lockFileNameHeight(node) {
-  const widget = node.widgets?.find((w) => w.name === FILE_NAME_WIDGET);
-  if (!widget || widget.__pkHeightLocked) return;
-  widget.__pkHeightLocked = true;
-
-  // 新版前端按 computeLayoutSize 分配高度：min = max 就把高度钉死
-  widget.computeLayoutSize = () => {
-    const h = fileNameHeight(widget);
-    return { minHeight: h, maxHeight: h, minWidth: 0 };
-  };
-  // 组件的 options 钩子是最稳的一层：ComponentWidgetImpl 的 computeLayoutSize
-  // 直接读 getMinHeight / getMaxHeight，改这里不依赖原型补丁是否被绕过
-  const options = widget.options ?? (widget.options = {});
-  options.getMinHeight = () => fileNameHeight(widget);
-  options.getMaxHeight = () => fileNameHeight(widget);
-  // 旧版画布路径读 computeSize，一并钉住
-  widget.computeSize = (width) => [width ?? node.size?.[0] ?? 320, fileNameHeight(widget)];
-
-  /** 行数变多时把节点撑到装得下；行数变少不动，多余空间留给预览 */
-  const grow = () => {
-    requestAnimationFrame(() => {
-      const need = naturalHeight(node);
-      if (need == null) return;
-      const width = node.size?.[0] ?? 320;
-      if ((node.size?.[1] ?? 0) < need - 1) node.setSize([width, need]);
-      node.setDirtyCanvas?.(true, true);
-    });
-  };
-
-  const bindInput = () => {
-    const ta = textareaOf(widget);
-    if (!ta) return false;
-    if (!ta.__pkInputBound) {
-      ta.__pkInputBound = true;
-      ta.addEventListener("input", grow);
-    }
-    return true;
-  };
-
-  if (!bindInput()) {
-    // DOM 可能还没挂上，短暂重试几次
-    let tries = 0;
-    const timer = setInterval(() => {
-      if (bindInput() || ++tries > 20) clearInterval(timer);
-    }, 50);
-  }
-
-  const originalCallback = widget.callback;
-  widget.callback = function (...args) {
-    const out = originalCallback ? originalCallback.apply(this, args) : undefined;
-    grow();
-    return out;
-  };
-}
-
 /**
  * @param {"init"|"change"|"configure"} mode
  *   init      新建节点：贴合自然高度
@@ -208,9 +113,6 @@ app.registerExtension({
       const result = onNodeCreated?.apply(this, arguments);
       const node = this;
 
-      // 先锁文件名高度，后面的自然高度计算才是准的
-      lockFileNameHeight(node);
-
       const fmt = node.widgets?.find((w) => w.name === "文件格式");
       if (fmt) {
         const originalCallback = fmt.callback;
@@ -221,6 +123,7 @@ app.registerExtension({
         };
       }
 
+      node.__pkApplyVisibility = (mode) => applyVisibility(node, mode);
       requestAnimationFrame(() => applyVisibility(node, "init"));
       return result;
     };
@@ -229,6 +132,7 @@ app.registerExtension({
     nodeType.prototype.onConfigure = function () {
       const result = onConfigure?.apply(this, arguments);
       // 工作流里存了节点高度，这里只对齐控件显隐，绝不改尺寸
+      this.__pkApplyVisibility?.("configure");
       return result;
     };
   },

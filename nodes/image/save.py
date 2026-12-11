@@ -2,11 +2,11 @@
 PromptKit · 保存图像
 
 在 ComfyUI 官方 SaveImage 的基础上扩展，官方行为原样保留：
-  - 单张出图和官方一样好用，默认文件名 `ComfyUI_001`
+  - 单张出图和官方一样好用，默认文件名 `ComfyUI_00001`
   - PNG 写入 prompt + workflow 两个文本块，拖回画布能完整复原
 
 扩展点：
-  - 词组驱动动态文件名：一行一个词组，第 N 行配第 N 张图
+  - `文件名` 单行、可接线：接上游动态字符串（每个词组一次执行），也能直接手填
   - 三级模板：输出目录 / 子目录模板 / 文件名模板，都支持变量
   - 兼容官方 %width% %date:yyyy-MM-dd% 写法
   - 非 PNG 或关闭元数据时，写同名 workflow JSON 侧车（可直接拖进画布）
@@ -42,7 +42,6 @@ try:
         resolve_unique_path,
         sanitize_component,
         sanitize_relative_dir,
-        split_phrases,
         truncate_utf8,
     )
 except ImportError:  # pragma: no cover - 作为顶层包被加载时
@@ -58,7 +57,6 @@ except ImportError:  # pragma: no cover - 作为顶层包被加载时
         resolve_unique_path,
         sanitize_component,
         sanitize_relative_dir,
-        split_phrases,
         truncate_utf8,
     )
 
@@ -160,7 +158,7 @@ def _prune_preview_dir(directory: Path) -> None:
 
 
 class PromptKitSaveImage:
-    """把图像存到指定目录，文件名可按词组动态生成，并保留可复原的元数据。"""
+    """把图像存到指定目录，文件名可接动态字符串，并保留可复原的元数据。"""
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -181,18 +179,18 @@ class PromptKitSaveImage:
                         "tooltip": "在输出目录下再分一层，如 {date:%Y-%m-%d}；留空则直接放输出目录",
                     },
                 ),
+                "文件名": (
+                    "STRING",
+                    {
+                        "default": "ComfyUI",
+                        "tooltip": "文件名主体，{name} 取这里的值。可接线接上游动态字符串（每个词组一次执行），也可直接手填；留空按 ComfyUI",
+                    },
+                ),
                 "文件名模板": (
                     "STRING",
                     {
                         "default": "{name}_{index}",
                         "tooltip": "可用变量：{name} {index} {date} {time} {width} {height}；也兼容官方的 %width% %date:yyyy-MM-dd%",
-                    },
-                ),
-                "文件名前缀": (
-                    "STRING",
-                    {
-                        "default": "ComfyUI",
-                        "tooltip": "没接词组时，{name} 取这个值",
                     },
                 ),
                 "文件格式": (
@@ -224,14 +222,6 @@ class PromptKitSaveImage:
                 ),
             },
             "optional": {
-                "文件名": (
-                    "STRING",
-                    {
-                        "default": "",
-                        "multiline": True,
-                        "tooltip": "一行一个文件名，批量出图时接上游词组（第 N 行配第 N 张图）。留空则用「文件名前缀」+ 序号",
-                    },
-                ),
                 "图片质量": (
                     "INT",
                     {
@@ -264,7 +254,7 @@ class PromptKitSaveImage:
     OUTPUT_NODE = True
     CATEGORY = "PromptKit/图像"
     SEARCH_ALIASES = ["pk", "promptkit", "保存图像", "save image", "保存图片"]
-    DESCRIPTION = "保存图像：词组驱动动态文件名、目录与文件名模板、PNG 元数据，非 PNG 时写 workflow JSON 侧车。"
+    DESCRIPTION = "保存图像：动态文件名（可接上游字符串）、目录与文件名模板、PNG 元数据，非 PNG 时写 workflow JSON 侧车。"
 
     def save(self, **kwargs) -> Dict[str, Any]:
         images = _pick(kwargs, "图像", "images")
@@ -274,19 +264,19 @@ class PromptKitSaveImage:
         root_raw = str(_pick(kwargs, "输出目录", "output_dir", default="") or "").strip()
         subdir_template = str(_pick(kwargs, "子目录模板", "subdir_template", default="") or "")
         name_template = str(_pick(kwargs, "文件名模板", "filename_template", default="{name}_{index}") or "")
-        prefix = str(_pick(kwargs, "文件名前缀", "filename_prefix", default="ComfyUI") or "ComfyUI")
+        name_raw = str(_pick(kwargs, "文件名", "filename", default="ComfyUI") or "").strip()
         file_format = str(_pick(kwargs, "文件格式", "format", default="png") or "png").lower()
         dup_policy = str(_pick(kwargs, "重名处理", "dup_policy", default="加序号") or "加序号")
         index_digits = int(_pick(kwargs, "序号位数", "index_digits", default=5) or 0)
         # 元数据不再给开关：PNG 一律写 prompt + workflow。
         # 唯一例外是 ComfyUI 启动时的 --disable-metadata（那是全局的显式意图，不该被节点绕过）。
-        # 仍保留读取旧键，避免已保存的工作流里带这个参数时报错。
         write_meta = bool(_pick(kwargs, "写入元数据", "write_metadata", default=True))
         json_policy = str(_pick(kwargs, "保存工作流JSON", "save_workflow_json", default="不保存") or "不保存")
         quality = int(_pick(kwargs, "图片质量", "JPG质量", "quality", default=95) or 95)
         compress_level = int(_pick(kwargs, "压缩级别", "compress_level", default=4) or 4)
         make_preview = bool(_pick(kwargs, "生成预览图", "preview", default=True))
-        phrases = split_phrases(str(_pick(kwargs, "文件名", "词组", "phrases", default="") or ""))
+        # 只有一个名字来源：接线的动态字符串，或者手填；空着按官方默认前缀
+        name = sanitize_component(name_raw or "ComfyUI", max_bytes=DEFAULT_MAX_BYTES)
 
         prompt = kwargs.get("prompt")
         extra_pnginfo = kwargs.get("extra_pnginfo")
@@ -314,8 +304,6 @@ class PromptKitSaveImage:
         preview_buffer: List[Path] = []
 
         total = len(images) if hasattr(images, "__len__") else 1
-        if phrases and len(phrases) < total:
-            notes.append(f"词组只有 {len(phrases)} 条，少 {total - len(phrases)} 张，已用序号兜底")
 
         # 序号起始值：默认像官方 SaveImage 那样扫目录接续（第二次跑给 002），
         # 只在"加序号"策略且模板用到 {index} 时才做；覆盖/跳过交给策略本身处理。
@@ -326,9 +314,6 @@ class PromptKitSaveImage:
                 image = images[i]
                 img = _to_pil(image)
                 width, height = img.size
-                phrase = phrases[i] if i < len(phrases) else ""
-                raw_name = phrase or prefix
-                name = sanitize_component(raw_name, max_bytes=DEFAULT_MAX_BYTES)
 
                 def _ctx(idx: int) -> Dict[str, Any]:
                     return build_context(

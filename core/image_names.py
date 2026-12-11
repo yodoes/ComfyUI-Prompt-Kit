@@ -233,13 +233,6 @@ def build_context(
     }
 
 
-def split_phrases(text: str) -> List[str]:
-    """词组输入按行拆。词组内部可能自带逗号，所以不按逗号切。"""
-    if not text:
-        return []
-    return [ln.strip() for ln in str(text).replace("\r\n", "\n").replace("\r", "\n").split("\n") if ln.strip()]
-
-
 def resolve_unique_path(
     directory: Path,
     stem: str,
