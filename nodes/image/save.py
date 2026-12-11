@@ -212,7 +212,7 @@ class PromptKitSaveImage:
                         "default": 5,
                         "min": 0,
                         "max": 12,
-                        "tooltip": "{index} 的补零位数。序号会像官方 SaveImage 那样接续目录里已有编号（重名处理为「加序号」时生效）",
+                        "tooltip": "序号的补零位数，{index} 和重名追加的 _00002 都按它算。序号还会接续目录里已有编号（重名处理为「加序号」时生效）",
                     },
                 ),
                 "保存工作流JSON": (
@@ -374,7 +374,9 @@ class PromptKitSaveImage:
                 if not stem:
                     stem = "untitled"
 
-                final_path = resolve_unique_path(target_dir, stem, ext, policy=dup_policy)
+                final_path = resolve_unique_path(
+                    target_dir, stem, ext, policy=dup_policy, digits=index_digits
+                )
                 if final_path is None:
                     notes.append(f"{stem}{ext} 已存在，按策略跳过")
                     continue

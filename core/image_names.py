@@ -246,8 +246,13 @@ def resolve_unique_path(
     ext: str,
     *,
     policy: str = "加序号",
+    digits: int = 5,
 ) -> Optional[Path]:
-    """按策略给出最终路径。返回 None 表示按策略应当跳过这张。"""
+    """按策略给出最终路径。返回 None 表示按策略应当跳过这张。
+
+    重名后缀也按 `digits` 补零（甲_00002），和 {index} 的位数保持一致：
+    否则 甲_2 / 甲_10 在资源管理器里会排成 甲_10 在前，看着像乱序。
+    """
     directory = Path(directory)
     candidate = directory / f"{stem}{ext}"
     exists = candidate.exists()
@@ -261,8 +266,10 @@ def resolve_unique_path(
     # 那样换目录或进程重启就会错乱，这里只看文件在不在，天然幂等。
     if not exists:
         return candidate
+    width = max(int(digits or 0), 0)
     for i in range(2, 10000):
-        alt = directory / f"{stem}_{i}{ext}"
+        suffix = str(i).zfill(width) if width else str(i)
+        alt = directory / f"{stem}_{suffix}{ext}"
         if not alt.exists():
             return alt
     return None
