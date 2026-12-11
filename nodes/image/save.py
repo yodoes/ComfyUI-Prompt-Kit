@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import uuid
 from pathlib import Path
@@ -74,6 +75,49 @@ def _output_dir() -> Path:
         except Exception:
             pass
     return Path.cwd() / "output"
+
+
+def _comfy_root() -> Path:
+    """ComfyUI 根目录，用来支持 `{comfy}` 这种短写法。"""
+    if folder_paths is not None:
+        try:
+            base = getattr(folder_paths, "base_path", None)
+            if base:
+                return Path(base)
+        except Exception:
+            pass
+    return _output_dir().parent
+
+
+# 输出目录里可用的位置占位符：写 `{output}` 比一整条绝对路径好认
+_LOCATION_TOKENS = {
+    "output": _output_dir,
+    "comfy": _comfy_root,
+}
+_LOCATION_TOKEN_RE = re.compile(r"\{(output|comfy)\}", re.IGNORECASE)
+
+
+def _resolve_root(raw: str) -> Path:
+    """把「输出目录」的原始值解析成绝对路径。
+
+    顺序：位置占位符 → 日期变量 → 环境变量 → ~ → 相对路径挂到 output 下。
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return _output_dir()
+
+    text = _LOCATION_TOKEN_RE.sub(lambda m: str(_LOCATION_TOKENS[m.group(1).lower()]()), text)
+
+    # 日期变量：{date:%Y-%m} / {time} 等，与文件名模板同一套写法
+    ctx = build_context()
+    date_ctx = {k: v for k, v in ctx.items() if k in ("date", "time", "year", "month", "day")}
+    text = render_template(text, date_ctx)
+
+    text = os.path.expandvars(os.path.expanduser(text))
+    root = Path(text)
+    if not root.is_absolute():
+        root = _output_dir() / root
+    return root
 
 
 def _temp_dir() -> Path:
@@ -168,8 +212,8 @@ class PromptKitSaveImage:
                 "输出目录": (
                     "STRING",
                     {
-                        "default": str(_output_dir()),
-                        "tooltip": "绝对路径直接用；相对路径按 ComfyUI 的 output 目录解析。支持 {date:%Y-%m} 这类变量",
+                        "default": "{output}",
+                        "tooltip": "{output} = ComfyUI 的 output 目录（默认），{comfy} = ComfyUI 根目录；写到别的盘直接填绝对路径，如 D:\\图集；相对路径按 output 解析；也认 {date:%Y-%m}",
                     },
                 ),
                 "子目录模板": (
@@ -285,11 +329,8 @@ class PromptKitSaveImage:
             file_format = "png"
         ext = _EXT_MAP[file_format]
 
-        # 根目录：绝对路径直接用，相对路径挂到 output 下
-        root_raw = os.path.expandvars(os.path.expanduser(root_raw)) if root_raw else ""
-        root = Path(root_raw) if root_raw else _output_dir()
-        if not root.is_absolute():
-            root = _output_dir() / root
+        # 根目录：{output}/{comfy} 占位符 → 绝对路径直接用 → 相对路径挂到 output 下
+        root = _resolve_root(root_raw)
 
         output_root = _output_dir()
         meta_enabled = write_meta and not _metadata_disabled()

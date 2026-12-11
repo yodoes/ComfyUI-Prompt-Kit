@@ -100,7 +100,7 @@ API：
 - **序号接续**：`{index}` 会扫目标目录接续已有编号（已有 `yodoes_00001` 则下次出 `yodoes_00002`），与官方 SaveImage 行为一致
 - **一个目录一条计数器**：编号只增不减，`序号位数` 只改补零宽度、不改计数；换模板或改位数后编号接着往下走，不会撞名
 - **位数统一**：`序号位数` 同时管 `{index}` 和重名追加的 `_00002`，所以 `甲.png` 撞名后是 `甲_00002.png` 而不是 `甲_2.png`，排序不会乱
-- **三级模板**：输出目录（默认即 ComfyUI output）→ 子目录模板 → 文件名模板
+- **三级模板**：输出目录（默认 `{output}`，即 ComfyUI 的 output；`{comfy}` 为 ComfyUI 根目录，写别的盘用绝对路径）→ 子目录模板 → 文件名模板
 - **变量**：`{name} {index} {date} {time} {width} {height}`，`{date:%Y-%m}` 支持 strftime；另兼容官方 `%width%`、`%date:yyyy-MM-dd%`
 - **元数据**：PNG 一律同时写 `prompt` 与 `workflow`（无开关），拖回画布可完整复原；`--disable-metadata` 启动参数同样生效
 - **侧车 JSON**：纯 workflow 格式，可直接拖进画布；默认 `不保存`，选 jpg/webp 时建议切到 `自动`
