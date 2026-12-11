@@ -32,9 +32,12 @@ except Exception:  # 脱离 ComfyUI 时（离线单测）允许缺失
 try:
     from ...core.image_names import (
         DEFAULT_MAX_BYTES,
+        INDEX_MARKER,
         build_context,
         fit_stem_to_path,
+        has_index_token,
         is_within,
+        next_index_from_dir,
         render_template,
         resolve_unique_path,
         sanitize_component,
@@ -45,9 +48,12 @@ try:
 except ImportError:  # pragma: no cover - 作为顶层包被加载时
     from core.image_names import (  # type: ignore
         DEFAULT_MAX_BYTES,
+        INDEX_MARKER,
         build_context,
         fit_stem_to_path,
+        has_index_token,
         is_within,
+        next_index_from_dir,
         render_template,
         resolve_unique_path,
         sanitize_component,
@@ -200,7 +206,15 @@ class PromptKitSaveImage:
                     ["加序号", "覆盖", "跳过"],
                     {"default": "加序号", "tooltip": "加序号：同名自动追加 _2 _3；覆盖：直接盖；跳过：存在就不存"},
                 ),
-                "序号位数": ("INT", {"default": 3, "min": 0, "max": 10, "tooltip": "{index} 的补零位数"}),
+                "序号位数": (
+                    "INT",
+                    {
+                        "default": 3,
+                        "min": 0,
+                        "max": 10,
+                        "tooltip": "{index} 的补零位数。序号会像官方 SaveImage 那样接续目录里已有编号（重名处理为「加序号」时生效）",
+                    },
+                ),
                 "保存工作流JSON": (
                     ["不保存", "自动", "总是"],
                     {
@@ -303,6 +317,10 @@ class PromptKitSaveImage:
         if phrases and len(phrases) < total:
             notes.append(f"词组只有 {len(phrases)} 条，少 {total - len(phrases)} 张，已用序号兜底")
 
+        # 序号起始值：默认像官方 SaveImage 那样扫目录接续（第二次跑给 002），
+        # 只在"加序号"策略且模板用到 {index} 时才做；覆盖/跳过交给策略本身处理。
+        start_index: Optional[int] = None
+
         for i in range(total):
             try:
                 image = images[i]
@@ -312,17 +330,41 @@ class PromptKitSaveImage:
                 raw_name = phrase or prefix
                 name = sanitize_component(raw_name, max_bytes=DEFAULT_MAX_BYTES)
 
-                ctx = build_context(
-                    name=name,
-                    index=i + 1,
-                    index_digits=index_digits,
-                    width=width,
-                    height=height,
-                    batch_num=i,
-                )
+                def _ctx(idx: int) -> Dict[str, Any]:
+                    return build_context(
+                        name=name,
+                        index=idx,
+                        index_digits=index_digits,
+                        width=width,
+                        height=height,
+                        batch_num=i,
+                    )
 
-                sub_rel = sanitize_relative_dir(render_template(subdir_template, ctx)) if subdir_template else ""
-                target_dir = root / sub_rel if sub_rel else root
+                def _dir_for(context: Dict[str, Any]) -> Path:
+                    if not subdir_template:
+                        return root
+                    sub_rel = sanitize_relative_dir(render_template(subdir_template, context))
+                    return root / sub_rel if sub_rel else root
+
+                # 先探一次目录（子目录模板通常不含 {index}，用 1 探足够）
+                probe_dir = _dir_for(_ctx(1))
+
+                if start_index is None:
+                    start_index = 1
+                    if dup_policy == "加序号" and has_index_token(name_template):
+                        probe_ctx = _ctx(1)
+                        probe_ctx["index"] = INDEX_MARKER
+                        stem_pattern = sanitize_component(
+                            render_template(name_template, probe_ctx),
+                            fallback=name,
+                            max_bytes=DEFAULT_MAX_BYTES,
+                        )
+                        if INDEX_MARKER in stem_pattern:
+                            probe_dir.mkdir(parents=True, exist_ok=True)
+                            start_index = next_index_from_dir(probe_dir, stem_pattern, ext)
+
+                ctx = _ctx(start_index + i)
+                target_dir = _dir_for(ctx)
                 target_dir.mkdir(parents=True, exist_ok=True)
 
                 stem_raw = render_template(name_template, ctx)

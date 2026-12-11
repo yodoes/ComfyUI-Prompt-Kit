@@ -98,6 +98,7 @@ API：
 
 - **单张兼容**：不接词组时默认文件名 `ComfyUI_001`，与官方手感一致；输出只有 `图像` 直通
 - **批量动态名**：`文件名` 一行一个，第 N 行配第 N 张图；不够则用序号兜底。把线拖到该控件上会自动变成输入口
+- **序号接续**：`{index}` 会扫目标目录接续已有编号（已有 `yodoes_001` 则下次出 `yodoes_002`），与官方 SaveImage 行为一致
 - **三级模板**：输出目录（默认即 ComfyUI output）→ 子目录模板 → 文件名模板
 - **变量**：`{name} {index} {date} {time} {width} {height}`，`{date:%Y-%m}` 支持 strftime；另兼容官方 `%width%`、`%date:yyyy-MM-dd%`
 - **元数据**：PNG 一律同时写 `prompt` 与 `workflow`（无开关），拖回画布可完整复原；`--disable-metadata` 启动参数同样生效

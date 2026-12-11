@@ -286,3 +286,46 @@ def is_within(child: Path, parent: Path) -> bool:
         return os.path.commonpath([c, p]) == p
     except ValueError:
         return False
+
+
+# 序号占位标记：用它代替 {index} 渲染一次，得到可拿去匹配已有文件的模式
+INDEX_MARKER = "PKIDXMARK"
+
+
+def has_index_token(template: str) -> bool:
+    """模板里有没有用到序号（含官方 %index% 写法）。"""
+    if not template:
+        return False
+    normalized = normalize_legacy_tokens(str(template))
+    return any(m.group(1) == "index" for m in _VAR_RE.finditer(normalized))
+
+
+def next_index_from_dir(directory: Path, stem_pattern: str, ext: str, default: int = 1) -> int:
+    """扫目标目录里同模式的文件，返回下一个可用序号。
+
+    这是官方 SaveImage 的行为：第二次跑接着 002 往下编，
+    而不是每次都从 001 开始、撞名后生出 _2 _3 这种尾巴。
+    """
+    try:
+        if not Path(directory).exists():
+            return default
+        rx = re.compile(
+            "^" + re.escape(stem_pattern).replace(INDEX_MARKER, r"(\d+)") + re.escape(ext) + "$",
+            re.IGNORECASE,
+        )
+        best = 0
+        found = False
+        for p in Path(directory).iterdir():
+            if not p.is_file():
+                continue
+            m = rx.match(p.name)
+            if not m:
+                continue
+            found = True
+            try:
+                best = max(best, int(m.group(1)))
+            except (TypeError, ValueError):
+                continue
+        return best + 1 if found else default
+    except OSError:
+        return default
