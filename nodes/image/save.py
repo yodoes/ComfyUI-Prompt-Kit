@@ -209,9 +209,9 @@ class PromptKitSaveImage:
                 "序号位数": (
                     "INT",
                     {
-                        "default": 3,
+                        "default": 5,
                         "min": 0,
-                        "max": 10,
+                        "max": 12,
                         "tooltip": "{index} 的补零位数。序号会像官方 SaveImage 那样接续目录里已有编号（重名处理为「加序号」时生效）",
                     },
                 ),
@@ -277,7 +277,7 @@ class PromptKitSaveImage:
         prefix = str(_pick(kwargs, "文件名前缀", "filename_prefix", default="ComfyUI") or "ComfyUI")
         file_format = str(_pick(kwargs, "文件格式", "format", default="png") or "png").lower()
         dup_policy = str(_pick(kwargs, "重名处理", "dup_policy", default="加序号") or "加序号")
-        index_digits = int(_pick(kwargs, "序号位数", "index_digits", default=3) or 0)
+        index_digits = int(_pick(kwargs, "序号位数", "index_digits", default=5) or 0)
         # 元数据不再给开关：PNG 一律写 prompt + workflow。
         # 唯一例外是 ComfyUI 启动时的 --disable-metadata（那是全局的显式意图，不该被节点绕过）。
         # 仍保留读取旧键，避免已保存的工作流里带这个参数时报错。

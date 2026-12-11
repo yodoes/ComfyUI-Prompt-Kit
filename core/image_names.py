@@ -208,7 +208,7 @@ def build_context(
     *,
     name: str = "",
     index: int = 1,
-    index_digits: int = 3,
+    index_digits: int = 5,
     width: int = 0,
     height: int = 0,
     batch_num: int = 0,
