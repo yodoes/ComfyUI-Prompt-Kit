@@ -98,8 +98,8 @@ class PromptKitTextView:
             },
         }
 
-    RETURN_TYPES = ("STRING", "INT")
-    RETURN_NAMES = ("文本", "字数")
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("文本",)
     FUNCTION = "run"
     OUTPUT_NODE = True
     CATEGORY = "PromptKit/文本"
@@ -107,7 +107,6 @@ class PromptKitTextView:
     DESCRIPTION = (
         "文本中转展示：自动镜像上游、可手改；"
         "一键复制/粘贴/清空，并可手动保存到词库（点按钮即存，不入队）。"
-        "第二个输出给字数，方便估 token 量。"
     )
 
     def run(
@@ -141,7 +140,7 @@ class PromptKitTextView:
                 "pk_mirror": [mirror_out],
                 "pk_followed": [bool(followed)],
             },
-            "result": (out, len(out)),
+            "result": (out,),
         }
 
 

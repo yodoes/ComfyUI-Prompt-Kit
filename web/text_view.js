@@ -13,7 +13,8 @@
  * 不需要任何"隐藏假控件"的补丁。
  *
  * 保存到词库：GET /prompt-kit/library/list + POST /prompt-kit/library/preset
- * 只列可写库（排除 readonly / system / bulk_*），否则会写进 data/library 的仓库文件。
+ * 下拉数据源与「快速保存到词库」节点一致 —— 全部词库，不按可写性过滤，
+ * 只按"我的/插件/批量/系统示例"分组并给出写入去向提示。
  */
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
@@ -190,12 +191,24 @@ function makeButton(label, onClick) {
 
 /* ---------------- 保存到词库 ---------------- */
 
-const isWritable = (lib) =>
-  !!lib &&
-  !lib.readonly &&
-  !lib.system &&
-  (lib.group || "user") === "user" &&
-  !String(lib.id || "").startsWith("bulk");
+// 词库数据源与「快速保存到词库」节点保持一致：全部词库，不做可写性过滤
+// （后端 _assert_writable 对所有库放行，系统库写回 data/library、批量库整文件重写）
+const LIB_GROUP_LABEL = {
+  user: "我的词库",
+  plugin: "插件库",
+  bulk: "批量库",
+  system: "系统示例",
+};
+const LIB_GROUP_ORDER = ["user", "plugin", "bulk", "system"];
+
+const libGroupOf = (lib) => lib?.group || (lib?.system ? "system" : "user");
+
+const LIB_GROUP_HINT = {
+  user: "",
+  plugin: "插件库是外部导入的，改动会写进它自己的文件。",
+  bulk: "批量库单个文件很大（保存要整文件重写，会卡几秒），平时还是存到「我的词库」更合适。",
+  system: "系统示例库在插件目录 data/library 下，会改到插件自带的示例数据。",
+};
 
 /** 同库同文判重：先按正文前 40 字做子串搜，再逐条精确比较整段 prompt */
 async function findDuplicate(libraryId, prompt) {
@@ -209,6 +222,26 @@ async function findDuplicate(libraryId, prompt) {
   return rows.find((r) => String(r.prompt || "").trim() === key) || null;
 }
 
+/** 按分组拼下拉：同组内按名称排序，NSFW 库加前缀（与节点下拉一致） */
+function fillLibrarySelect(sel, libs, pickedId) {
+  LIB_GROUP_ORDER.forEach((group) => {
+    const rows = libs
+      .filter((l) => libGroupOf(l) === group)
+      .sort((a, b) => String(a.name_zh || a.id).localeCompare(String(b.name_zh || b.id), "zh"));
+    if (!rows.length) return;
+    const g = el("optgroup");
+    g.label = LIB_GROUP_LABEL[group] || group;
+    rows.forEach((l) => {
+      const name = l.name_zh || l.id;
+      const opt = el("option", "", `${l.nsfw ? "[NSFW] " : ""}${name}（${l.preset_count ?? 0} 条）`);
+      opt.value = l.id;
+      if (l.id === pickedId) opt.selected = true;
+      g.appendChild(opt);
+    });
+    sel.appendChild(g);
+  });
+}
+
 async function openSaveModal(node) {
   if (!getBoxText(node).trim()) {
     toast("文本框是空的，先放入内容", true);
@@ -218,18 +251,21 @@ async function openSaveModal(node) {
   let libs = [];
   try {
     const res = await apiGet("/library/list?include_nsfw=1");
-    libs = (res?.libraries || []).filter(isWritable);
+    libs = res?.libraries || [];
   } catch (e) {
     toast("取词库列表失败：" + e, true);
     return;
   }
   if (!libs.length) {
-    toast("没有可写的词库，请先用词库面板新建一个", true);
+    toast("还没有词库，请先用词库面板新建一个", true);
     return;
   }
 
   const last = localStorage.getItem(LS_LIB) || "";
-  const picked = libs.find((l) => l.id === last) || libs[0];
+  const picked =
+    libs.find((l) => l.id === last) ||
+    libs.find((l) => libGroupOf(l) === "user") ||
+    libs[0];
 
   const overlay = el(
     "div",
@@ -244,13 +280,15 @@ async function openSaveModal(node) {
   // 词库
   box.appendChild(el("div", STYLE.label, "词库"));
   const sel = el("select", STYLE.field);
-  libs.forEach((l) => {
-    const opt = el("option", "", `${l.name_zh || l.id}（${l.preset_count ?? 0} 条）`);
-    opt.value = l.id;
-    if (l.id === picked.id) opt.selected = true;
-    sel.appendChild(opt);
-  });
+  fillLibrarySelect(sel, libs, picked.id);
   box.appendChild(sel);
+  const libHint = el("div", "font-size:11px;color:#888;line-height:1.5;margin:-6px 0 12px;", "");
+  const updateLibHint = () => {
+    const lib = libs.find((l) => l.id === sel.value);
+    libHint.textContent = LIB_GROUP_HINT[libGroupOf(lib || {})] || "";
+  };
+  updateLibHint();
+  box.appendChild(libHint);
 
   // 标题
   box.appendChild(el("div", STYLE.label, "标题（留空自动取前 20 字）"));
@@ -308,7 +346,10 @@ async function openSaveModal(node) {
     dupWarn.textContent = "";
     save.textContent = "保存";
   };
-  sel.onchange = resetDupGuard;
+  sel.onchange = () => {
+    resetDupGuard();
+    updateLibHint();
+  };
 
   save.onclick = async () => {
     const prompt = getBoxText(node).trim();
