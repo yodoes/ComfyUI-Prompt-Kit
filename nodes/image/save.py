@@ -448,6 +448,10 @@ class PromptKitSaveImage:
                         {"filename": final_path.name, "subfolder": subfolder, "type": "output"}
                     )
                 elif make_preview:
+                    # 缩略图只服务节点预览：前端预览控件只缩小不放大（scale 上限 1），
+                    # 所以节点拉大到超过这张图后预览就不再变大、改为居中留白。
+                    # 512 长边在默认节点尺寸下已够清晰，故不上调配尺寸；output 内的图
+                    # 走原图通道，预览上限即出图像素，两者表现不同属预期。
                     preview_dir.mkdir(parents=True, exist_ok=True)
                     thumb = img.copy()
                     thumb.thumbnail((512, 512))
