@@ -197,6 +197,18 @@ const isWritable = (lib) =>
   (lib.group || "user") === "user" &&
   !String(lib.id || "").startsWith("bulk");
 
+/** 同库同文判重：先按正文前 40 字做子串搜，再逐条精确比较整段 prompt */
+async function findDuplicate(libraryId, prompt) {
+  const key = prompt.trim();
+  if (!key || !libraryId) return null;
+  const q = key.slice(0, 40);
+  const data = await apiGet(
+    `/library/search?id=${encodeURIComponent(libraryId)}&q=${encodeURIComponent(q)}&limit=100&include_nsfw=1`
+  );
+  const rows = (data && data.presets) || [];
+  return rows.find((r) => String(r.prompt || "").trim() === key) || null;
+}
+
 async function openSaveModal(node) {
   if (!getBoxText(node).trim()) {
     toast("文本框是空的，先放入内容", true);
@@ -274,11 +286,30 @@ async function openSaveModal(node) {
   box.appendChild(preview);
   box.appendChild(el("div", "font-size:11px;color:#666;margin-bottom:12px;", `正文共 ${previewText.length} 字`));
 
+  // 判重命中时才出现的一行提示
+  const dupWarn = el(
+    "div",
+    "display:none;margin:-4px 0 12px;padding:8px 10px;border-radius:4px;font-size:12px;line-height:1.5;" +
+      "background:#3a2f16;border:1px solid #7a6023;color:#e8c97a;"
+  );
+  box.appendChild(dupWarn);
+
   const close = () => overlay.remove();
   const row = el("div", "display:flex;gap:8px;justify-content:flex-end;");
   const cancel = el("button", STYLE.ghost, "取消");
   cancel.onclick = close;
   const save = el("button", STYLE.primary, "保存");
+
+  // 判重确认只在同一次弹窗内生效；换库或改标题都不该沿用"已确认"
+  let dupConfirmed = false;
+  const resetDupGuard = () => {
+    dupConfirmed = false;
+    dupWarn.style.display = "none";
+    dupWarn.textContent = "";
+    save.textContent = "保存";
+  };
+  sel.onchange = resetDupGuard;
+
   save.onclick = async () => {
     const prompt = getBoxText(node).trim();
     if (!prompt) {
@@ -286,6 +317,25 @@ async function openSaveModal(node) {
       return;
     }
     const lib = libs.find((l) => l.id === sel.value) || picked;
+
+    if (!dupConfirmed) {
+      save.disabled = true;
+      let dup = null;
+      try {
+        dup = await findDuplicate(sel.value, prompt);
+      } catch (e) {
+        dup = null; // 判重失败不拦保存
+      }
+      save.disabled = false;
+      if (dup) {
+        dupWarn.textContent = `这个库已经有完全相同的一条了（${dup.title || dup.id}）。确认还要再存一份？点「仍然保存」继续。`;
+        dupWarn.style.display = "block";
+        save.textContent = "仍然保存";
+        dupConfirmed = true;
+        return;
+      }
+    }
+
     save.disabled = true;
     try {
       const res = await apiPost("/library/preset", {
@@ -306,6 +356,8 @@ async function openSaveModal(node) {
       }
       localStorage.setItem(LS_LIB, sel.value);
       toast(`已存入「${lib.name_zh || lib.id}」`);
+      // 词库面板若开着，让它自己去刷新计数与列表
+      window.PromptKitLibrary?.refresh?.();
       close();
     } catch (e) {
       toast("保存失败：" + e, true);
@@ -345,7 +397,8 @@ function buildActionRow(node) {
   return row;
 }
 
-function installUI(node) {
+function installUI(node, opts) {
+  const fresh = !!opts?.fresh;
   if (node.__pkTextViewReady) return;
   const boxW = boxWidget(node);
   if (!boxW) return;
@@ -377,11 +430,12 @@ function installUI(node) {
     node.widgets.push(boxW);
   }
 
-  // 新建时给个像样的初始高度；用户手动调过就不再碰
+  // 新建时给个像样的初始高度；从工作流载入时尊重用户调过的大小
+  // 下限保证"按钮行 + 至少 4 行文本"能同时放下，不至于一拉小就只剩个缝
   requestAnimationFrame(() => {
-    if (!node.size) return;
+    if (!fresh || !node.size) return;
     if (node.size[0] < 340) node.size[0] = 340;
-    if (node.size[1] < 240) node.size[1] = 240;
+    if (node.size[1] < 280) node.size[1] = 280;
     node.setDirtyCanvas?.(true, true);
   });
 }
@@ -409,10 +463,10 @@ app.registerExtension({
       const r = onNodeCreated?.apply(this, arguments);
       const self = this;
       // widgets 可能稍后才齐，微任务 + 下一帧 + 延时各试一次
-      installUI(self);
-      queueMicrotask(() => installUI(self));
-      requestAnimationFrame?.(() => installUI(self));
-      setTimeout(() => installUI(self), 120);
+      installUI(self, { fresh: true });
+      queueMicrotask(() => installUI(self, { fresh: true }));
+      requestAnimationFrame?.(() => installUI(self, { fresh: true }));
+      setTimeout(() => installUI(self, { fresh: true }), 120);
       return r;
     };
 

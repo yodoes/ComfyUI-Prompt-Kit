@@ -544,6 +544,16 @@ function openPanel(targetNode) {
   renderSelected();
   showDetail(null);
   loadLibraries();
+
+  // 供其它前端（文本展示节点的"保存到词库"）在写入后通知面板刷新
+  window.PromptKitLibrary = {
+    isOpen: () => overlay.isConnected,
+    refresh: async () => {
+      if (!overlay.isConnected) return;
+      await loadLibraries();
+      if (currentLibId) await loadLibMetaAndSearch();
+    },
+  };
 }
 
 function applyToNode(node, text) {
