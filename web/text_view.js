@@ -8,6 +8,10 @@
  *   followed=true  -> 框刷新成执行结果（还在跟随上游）
  *   followed=false -> 框一律不动（用户改过，别再覆盖）
  *
+ * "镜像"（上次自动写进框的值）存在 node.properties[MIRROR_KEY] 里，跟着工作流存盘，
+ * Python 通过 hidden 输入 extra_pnginfo 读回来判断。节点上因此只有 文本口 + 一个框，
+ * 不需要任何"隐藏假控件"的补丁。
+ *
  * 保存到词库：GET /prompt-kit/library/list + POST /prompt-kit/library/preset
  * 只列可写库（排除 readonly / system / bulk_*），否则会写进 data/library 的仓库文件。
  */
@@ -16,7 +20,7 @@ import { api } from "../../scripts/api.js";
 
 const NODE_NAME = "PromptKitTextView";
 const BOX_WIDGET = "文本内容";
-const MIRROR_WIDGET = "镜像";
+const MIRROR_KEY = "pk_text_mirror";
 const BASE = "/prompt-kit";
 const LS_LIB = "pk.textview.library";
 
@@ -74,29 +78,20 @@ function boxWidget(node) {
   return node?.widgets?.find((w) => w.name === BOX_WIDGET);
 }
 
-function mirrorWidget(node) {
-  return node?.widgets?.find((w) => w.name === MIRROR_WIDGET);
+/**
+ * 镜像位：记录"上一次自动写进框的值"。
+ * 存在 node.properties 里 —— 它能跟着工作流存盘、又不会在节点上占一个控件，
+ * Python 侧从 extra_pnginfo 的 workflow JSON 读回同名字段。
+ */
+function getMirror(node) {
+  const v = node?.properties?.[MIRROR_KEY];
+  return typeof v === "string" ? v.trim() : "";
 }
 
-/**
- * 隐藏内部状态控件「镜像」。
- * 踩过的坑：widget 的 DOM 元素是延迟创建的，onNodeCreated 时 element 还是 null，
- * 只压 computeSize 会让"元素还在、布局高度为 0"，于是它和下面的按钮行叠在一起。
- * 所以这里既压尺寸、又隐藏元素，并且每帧补一次（元素/节点重载后可能被重建）。
- */
-function hideMirror(node) {
-  const w = mirrorWidget(node);
-  if (!w) return;
-  if (!w.__pkSized) {
-    w.computeSize = () => [0, -4];
-    w.computeLayoutSize = () => ({ minHeight: 0, maxHeight: 0, minWidth: 0 });
-    w.__pkSized = true;
-  }
-  if (w.element && w.element.style.display !== "none") {
-    w.element.style.display = "none";
-    w.element.style.height = "0px";
-    w.element.style.minHeight = "0px";
-  }
+function setMirror(node, text) {
+  if (!node) return;
+  if (!node.properties) node.properties = {};
+  node.properties[MIRROR_KEY] = text ?? "";
 }
 
 function editableOf(element) {
@@ -116,16 +111,6 @@ function setBoxValue(node, text) {
   node.setDirtyCanvas?.(true, true);
   app.graph?.setDirtyCanvas?.(true, true);
   return true;
-}
-
-/** 镜像位：记录"上一次自动写进框的值"，只由执行结果回填，用户不该碰 */
-function setMirrorValue(node, text) {
-  const w = mirrorWidget(node);
-  if (!w) return;
-  const v = text ?? "";
-  w.value = v;
-  const dom = editableOf(w.element);
-  if (dom) dom.value = v;
 }
 
 function getBoxText(node) {
@@ -351,7 +336,7 @@ function buildActionRow(node) {
       return;
     }
     setBoxValue(node, "");
-    setMirrorValue(node, "");
+    setMirror(node, "");
     flash(btn, "已清空");
   });
   const btnSave = makeButton("保存到词库", () => openSaveModal(node));
@@ -361,8 +346,6 @@ function buildActionRow(node) {
 }
 
 function installUI(node) {
-  // 先收拾隐藏位：它必须在 ready 判断之前，否则重载工作流时会被早退跳过
-  hideMirror(node);
   if (node.__pkTextViewReady) return;
   const boxW = boxWidget(node);
   if (!boxW) return;
@@ -442,13 +425,6 @@ app.registerExtension({
       return r;
     };
 
-    // DOM 元素可能晚于节点创建、也可能在重载后重建，每帧补一次隐藏（前几帧之后即空转）
-    const onDrawForeground = nodeType.prototype.onDrawForeground;
-    nodeType.prototype.onDrawForeground = function () {
-      hideMirror(this);
-      return onDrawForeground?.apply(this, arguments);
-    };
-
     // 执行完只认 followed：跟随就刷框，改过就一个字都不动
     const onExecuted = nodeType.prototype.onExecuted;
     nodeType.prototype.onExecuted = function (message) {
@@ -463,7 +439,7 @@ app.registerExtension({
       // 不跟随：框和镜像都不动，用户改过的内容一个字也不碰
       if (followed) {
         setBoxValue(this, out);
-        setMirrorValue(this, mirror);
+        setMirror(this, mirror);
       }
       this.setDirtyCanvas?.(true, true);
       return r;
