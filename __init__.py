@@ -4,7 +4,7 @@ ComfyUI-Prompt-Kit
 """
 from __future__ import annotations
 
-__version__ = "0.7.0-dev"
+__version__ = "0.8.0-dev"
 
 from .core.paths import paths
 from .core.settings import settings
