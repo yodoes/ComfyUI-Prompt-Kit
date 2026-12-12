@@ -16,6 +16,7 @@ import { api } from "../../scripts/api.js";
 
 const NODE_NAME = "PromptKitTextView";
 const BOX_WIDGET = "文本内容";
+const MIRROR_WIDGET = "镜像";
 const BASE = "/prompt-kit";
 const LS_LIB = "pk.textview.library";
 
@@ -24,7 +25,6 @@ const STYLE = {
   btn:
     "flex:1 1 0;min-width:0;padding:3px 0;cursor:pointer;background:#2f2f2f;border:1px solid #555;" +
     "border-radius:4px;color:#ddd;font:12px system-ui,sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;",
-  btnOk: "border-color:#4a7dff;color:#fff;background:#2b3d63;",
   field:
     "padding:6px 8px;border:1px solid #555;border-radius:4px;background:#2a2a2a;color:#eee;" +
     "outline:none;font:inherit;box-sizing:border-box;width:100%;margin-bottom:10px;",
@@ -74,6 +74,19 @@ function boxWidget(node) {
   return node?.widgets?.find((w) => w.name === BOX_WIDGET);
 }
 
+function mirrorWidget(node) {
+  return node?.widgets?.find((w) => w.name === MIRROR_WIDGET);
+}
+
+/** 隐藏内部状态控件：只压尺寸与 DOM，不碰 serialize（与 save_image_ui.js 同一套做法） */
+function hideWidget(w) {
+  if (!w || w.__pkHidden) return;
+  w.__pkHidden = true;
+  w.computeSize = () => [0, -4];
+  w.computeLayoutSize = () => ({ minHeight: 0, maxHeight: 0, minWidth: 0 });
+  if (w.element) w.element.style.display = "none";
+}
+
 function editableOf(element) {
   if (!element) return null;
   if (element.tagName === "TEXTAREA" || element.tagName === "INPUT") return element;
@@ -91,6 +104,16 @@ function setBoxValue(node, text) {
   node.setDirtyCanvas?.(true, true);
   app.graph?.setDirtyCanvas?.(true, true);
   return true;
+}
+
+/** 镜像位：记录"上一次自动写进框的值"，只由执行结果回填，用户不该碰 */
+function setMirrorValue(node, text) {
+  const w = mirrorWidget(node);
+  if (!w) return;
+  const v = text ?? "";
+  w.value = v;
+  const dom = editableOf(w.element);
+  if (dom) dom.value = v;
 }
 
 function getBoxText(node) {
@@ -242,17 +265,16 @@ async function openSaveModal(node) {
   nsfwRow.append(nsfw, nsfwLabel);
   box.appendChild(nsfwRow);
 
-  // 正文预览
+  // 正文预览：定高 + 可滚动，长 prompt 也能看全
   const previewText = getBoxText(node).trim();
-  const preview = previewText.split("\n").slice(0, 2).join("\n");
-  box.appendChild(
-    el(
-      "div",
-      "font-size:12px;color:#888;line-height:1.5;max-height:52px;overflow:hidden;" +
-        "background:#161616;border:1px solid #333;border-radius:4px;padding:6px 8px;margin-bottom:12px;white-space:pre-wrap;",
-      preview.length > 160 ? preview.slice(0, 160) + "…" : preview
-    )
+  const preview = el(
+    "div",
+    "font-size:12px;color:#bbb;line-height:1.55;height:132px;overflow-y:auto;overflow-x:hidden;" +
+      "background:#161616;border:1px solid #333;border-radius:4px;padding:8px;margin-bottom:8px;" +
+      "white-space:pre-wrap;word-break:break-word;",
+    previewText
   );
+  box.appendChild(preview);
   box.appendChild(el("div", "font-size:11px;color:#666;margin-bottom:12px;", `正文共 ${previewText.length} 字`));
 
   const close = () => overlay.remove();
@@ -317,10 +339,10 @@ function buildActionRow(node) {
       return;
     }
     setBoxValue(node, "");
+    setMirrorValue(node, "");
     flash(btn, "已清空");
   });
   const btnSave = makeButton("保存到词库", () => openSaveModal(node));
-  btnSave.style.cssText = STYLE.btn + STYLE.btnOk;
 
   row.append(btnCopy, btnPaste, btnClear, btnSave);
   return row;
@@ -331,6 +353,16 @@ function installUI(node) {
   const boxW = boxWidget(node);
   if (!boxW) return;
   node.__pkTextViewReady = true;
+
+  // 「镜像」是内部状态位，不该出现在界面上
+  hideWidget(mirrorWidget(node));
+
+  // 老工作流没有镜像记录：把当前框内容当成"上次同步值"，否则一升级就被误判成手动改过
+  const mw = mirrorWidget(node);
+  if (mw && !String(mw.value || "").trim()) {
+    const t = getBoxText(node).trim();
+    if (t) setMirrorValue(node, t);
+  }
 
   // 一行按钮放在框上方。DOM 控件在 1.59+ 可用；拿不到就退回 4 个原生按钮，至少功能不丢。
   if (typeof node.addDOMWidget === "function") {
@@ -411,8 +443,14 @@ app.registerExtension({
       const followed = Array.isArray(m.pk_followed) ? !!m.pk_followed[0] : false;
       const out = Array.isArray(m.pk_text) ? m.pk_text[0] ?? "" : "";
       const upstream = Array.isArray(m.pk_upstream) ? m.pk_upstream[0] ?? "" : "";
+      const mirror = Array.isArray(m.pk_mirror) ? m.pk_mirror[0] ?? "" : "";
       this.__pkLastUpstream = upstream;
-      if (followed) setBoxValue(this, out);
+      // 跟随：框刷新成新文本，同时把"上次同步值"一起更新；
+      // 不跟随：框和镜像都不动，用户改过的内容一个字也不碰
+      if (followed) {
+        setBoxValue(this, out);
+        setMirrorValue(this, mirror);
+      }
       this.setDirtyCanvas?.(true, true);
       return r;
     };
