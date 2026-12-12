@@ -78,13 +78,25 @@ function mirrorWidget(node) {
   return node?.widgets?.find((w) => w.name === MIRROR_WIDGET);
 }
 
-/** 隐藏内部状态控件：只压尺寸与 DOM，不碰 serialize（与 save_image_ui.js 同一套做法） */
-function hideWidget(w) {
-  if (!w || w.__pkHidden) return;
-  w.__pkHidden = true;
-  w.computeSize = () => [0, -4];
-  w.computeLayoutSize = () => ({ minHeight: 0, maxHeight: 0, minWidth: 0 });
-  if (w.element) w.element.style.display = "none";
+/**
+ * 隐藏内部状态控件「镜像」。
+ * 踩过的坑：widget 的 DOM 元素是延迟创建的，onNodeCreated 时 element 还是 null，
+ * 只压 computeSize 会让"元素还在、布局高度为 0"，于是它和下面的按钮行叠在一起。
+ * 所以这里既压尺寸、又隐藏元素，并且每帧补一次（元素/节点重载后可能被重建）。
+ */
+function hideMirror(node) {
+  const w = mirrorWidget(node);
+  if (!w) return;
+  if (!w.__pkSized) {
+    w.computeSize = () => [0, -4];
+    w.computeLayoutSize = () => ({ minHeight: 0, maxHeight: 0, minWidth: 0 });
+    w.__pkSized = true;
+  }
+  if (w.element && w.element.style.display !== "none") {
+    w.element.style.display = "none";
+    w.element.style.height = "0px";
+    w.element.style.minHeight = "0px";
+  }
 }
 
 function editableOf(element) {
@@ -349,13 +361,12 @@ function buildActionRow(node) {
 }
 
 function installUI(node) {
+  // 先收拾隐藏位：它必须在 ready 判断之前，否则重载工作流时会被早退跳过
+  hideMirror(node);
   if (node.__pkTextViewReady) return;
   const boxW = boxWidget(node);
   if (!boxW) return;
   node.__pkTextViewReady = true;
-
-  // 「镜像」是内部状态位，不该出现在界面上
-  hideWidget(mirrorWidget(node));
 
   // 老工作流没有镜像记录：把当前框内容当成"上次同步值"，否则一升级就被误判成手动改过
   const mw = mirrorWidget(node);
@@ -421,9 +432,11 @@ app.registerExtension({
     nodeType.prototype.onNodeCreated = function () {
       const r = onNodeCreated?.apply(this, arguments);
       const self = this;
-      // widgets 可能稍后才齐，微任务 + 下一帧各试一次
+      // widgets 可能稍后才齐，微任务 + 下一帧 + 延时各试一次
+      installUI(self);
       queueMicrotask(() => installUI(self));
       requestAnimationFrame?.(() => installUI(self));
+      setTimeout(() => installUI(self), 120);
       return r;
     };
 
@@ -432,7 +445,15 @@ app.registerExtension({
       const r = onConfigure?.apply(this, arguments);
       const self = this;
       queueMicrotask(() => installUI(self));
+      setTimeout(() => installUI(self), 120);
       return r;
+    };
+
+    // DOM 元素可能晚于节点创建、也可能在重载后重建，每帧补一次隐藏（前几帧之后即空转）
+    const onDrawForeground = nodeType.prototype.onDrawForeground;
+    nodeType.prototype.onDrawForeground = function () {
+      hideMirror(this);
+      return onDrawForeground?.apply(this, arguments);
     };
 
     // 执行完只认 followed：跟随就刷框，改过就一个字都不动
