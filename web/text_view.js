@@ -368,13 +368,6 @@ function installUI(node) {
   if (!boxW) return;
   node.__pkTextViewReady = true;
 
-  // 老工作流没有镜像记录：把当前框内容当成"上次同步值"，否则一升级就被误判成手动改过
-  const mw = mirrorWidget(node);
-  if (mw && !String(mw.value || "").trim()) {
-    const t = getBoxText(node).trim();
-    if (t) setMirrorValue(node, t);
-  }
-
   // 一行按钮放在框上方。DOM 控件在 1.59+ 可用；拿不到就退回 4 个原生按钮，至少功能不丢。
   if (typeof node.addDOMWidget === "function") {
     try {
